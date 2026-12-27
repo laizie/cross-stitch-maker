@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cross Stitch Maker</title>
+  <meta name="description" content="Turn a picture into a cross stitch pattern. Print the chart, or 3D print a canvas to stitch on.">
+  <meta name="theme-color" content="#1F5C55">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231F5C55'/%3E%3Cpath d='M4 4l8 8M12 4l-8 8' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <main class="mat" id="mat">
+    <header class="top">
+      <h1 id="brand" aria-label="Cross Stitch Maker"></h1>
+      <div class="views" role="group" aria-label="View">
+        <button type="button" data-view="stitched" aria-pressed="true">Stitched</button>
+        <button type="button" data-view="chart" aria-pressed="false">Chart</button>
+        <button type="button" data-view="canvas" aria-pressed="false">3D canvas</button>
+      </div>
+    </header>
+    <div class="stage" id="stage" tabindex="0" role="region" aria-label="Pattern preview">
+      <canvas id="paper" role="img"></canvas>
+      <div id="viewer" hidden></div>
+    </div>
+    <p class="facts" id="facts" aria-live="polite"></p>
+  </main>
+
+  <aside class="panel" aria-label="Pattern settings">
+    <section>
+      <label class="picker button primary">
+        <input type="file" id="file" accept="image/*">
+        <span id="pick-label">Choose an image</span>
+      </label>
+      <p class="hint" id="file-hint">Or drop or paste one anywhere on this page. Images stay on your device.</p>
+      <p class="problem" id="problem" role="alert" hidden></p>
+    </section>
+
+    <section>
+      <h2>Pattern</h2>
+      <div class="field">
+        <label for="cols">Stitches across</label><output id="cols-out" for="cols"></output>
+        <input type="range" id="cols" min="20" max="150" value="48">
+      </div>
+      <div class="field">
+        <label for="colors">Most colors to use</label><output id="colors-out" for="colors"></output>
+        <input type="range" id="colors" min="2" max="40" value="10">
+      </div>
+      <label class="check"><input type="checkbox" id="smooth" checked> Blend in lone stitches</label>
+    </section>
+
+    <section>
+      <h2>Threads</h2>
+      <p class="hint">Select a thread to find it in the pattern. Skip one to leave it unstitched, such as a background.</p>
+      <ul class="threads" id="threads"></ul>
+    </section>
+
+    <section>
+      <h2>Print on paper</h2>
+      <div class="pair">
+        <label>Fabric
+          <select id="fabric">
+            <option value="11">11 count</option>
+            <option value="14" selected>14 count</option>
+            <option value="16">16 count</option>
+            <option value="18">18 count</option>
+          </select>
+        </label>
+        <label>Paper
+          <select id="paper-size">
+            <option value="letter">Letter</option>
+            <option value="a4">A4</option>
+          </select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="pdf-color" checked> Color the chart squares</label>
+      <p class="hint" id="paper-facts"></p>
+      <button type="button" class="button" id="save-pdf">Download PDF</button>
+    </section>
+
+    <section>
+      <h2>3D print a canvas</h2>
+      <p class="hint">A plastic grid you stitch through with yarn or thread, marked with your pattern.</p>
+      <div class="pair">
+        <label>Holes per inch
+          <select id="mesh">
+            <option value="5">5 (chunky yarn)</option>
+            <option value="7" selected>7 (yarn)</option>
+            <option value="10">10 (thread)</option>
+          </select>
+        </label>
+        <label>Thickness
+          <select id="thickness">
+            <option value="0.8">0.8 mm</option>
+            <option value="1.2" selected>1.2 mm</option>
+            <option value="1.6">1.6 mm</option>
+            <option value="2">2 mm</option>
+          </select>
+        </label>
+        <label>Printer bed
+          <select id="bed">
+            <option value="180">180 mm</option>
+            <option value="220">220 mm</option>
+            <option value="256" selected>256 mm</option>
+            <option value="300">300 mm</option>
+            <option value="350">350 mm</option>
+          </select>
+        </label>
+        <label>Pattern marking
+          <select id="style">
+            <option value="color">Color of each cell</option>
+            <option value="raised">Height of each cell</option>
+            <option value="plain">None</option>
+          </select>
+        </label>
+      </div>
+      <p class="hint" id="canvas-facts"></p>
+      <p class="problem" id="bed-problem" hidden><span></span> <button type="button" class="link" id="fit-bed">Fit to bed</button></p>
+      <button type="button" class="button" id="save-3d">Download 3MF</button>
+    </section>
+
+    <footer class="hint">Thread colors are screen approximations. Data by <a href="https://makebead.com">MakeBead</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Not affiliated with DMC.</footer>
+  </aside>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

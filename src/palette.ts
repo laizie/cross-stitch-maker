@@ -30,10 +30,31 @@ export const hexToLab = (hex: string) => rgbToLab(...hexToRgb(hex));
 export const dist2 = (a: Lab, b: Lab) =>
   (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
 
+/** Colorfulness (a and b doubled) at which matching starts to protect hue, and where it does so fully. */
+const VIVID_FROM = 0.2, VIVID_FULL = 0.32;
+/** Extra cost of a change of hue for fully vivid colors. */
+const HUE_COST = 2;
+
+/**
+ * How badly a thread stands in for an image color. Screens show more vivid
+ * colors than thread can, and by distance alone the closest thread may then have
+ * another hue, such as purple for a bright blue. So for vivid colors a change of
+ * hue counts extra. For other colors this equals `dist2`.
+ */
+export function mismatch(color: Lab, thread: Lab): number {
+  const plain = dist2(color, thread);
+  const chroma2 = color[1] ** 2 + color[2] ** 2;
+  if (chroma2 <= VIVID_FROM ** 2) return plain;
+  const vivid = Math.min(1, (Math.sqrt(chroma2) - VIVID_FROM) / (VIVID_FULL - VIVID_FROM));
+  // The part of the distance that is due to hue, rather than to lightness or colorfulness.
+  const hue = 2 * (Math.sqrt(chroma2 * (thread[1] ** 2 + thread[2] ** 2)) - color[1] * thread[1] - color[2] * thread[2]);
+  return plain + HUE_COST * vivid * hue;
+}
+
 export function nearest(color: Lab, options: Lab[]): number {
   let best = 0, bestD = Infinity;
   for (let i = 0; i < options.length; i++) {
-    const d = dist2(color, options[i]);
+    const d = mismatch(color, options[i]);
     if (d < bestD) { bestD = d; best = i; }
   }
   return best;
@@ -107,7 +128,7 @@ function grow(colors: Weighted[], between: Float64Array[], chosen: number[], cou
 }
 
 const distances = (colors: Weighted[], candidates: Lab[]) =>
-  candidates.map((c) => Float64Array.from(colors, (p) => dist2(p.lab, c)));
+  candidates.map((c) => Float64Array.from(colors, (p) => mismatch(p.lab, c)));
 
 /** The candidates that would improve an existing palette most, best first. */
 export function suggestColors(

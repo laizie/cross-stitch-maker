@@ -5,6 +5,7 @@ import type { Mesh } from '../src/mesh';
 import { applyEdits, MIN_CROP, moveCrop, resizeCrop, shapeCrop, toneCurve, WHOLE, type Crop } from '../src/edit';
 import { makeOverlay } from '../src/overlay';
 import { layoutOverlay } from '../src/sheets';
+import { dist2, hexToLab, hexToRgb, mismatch } from '../src/palette';
 import { makePdf } from '../src/pdf';
 import {
   BLANK, convert, prepare, searchThreads, skeins, suggestThreads, withoutThreads, type Pattern, type Pixels,
@@ -134,6 +135,36 @@ describe('convert', () => {
   it('estimates skeins in line with common charts', () => {
     expect(skeins(1700, 14)).toBe(1);
     expect(skeins(2100, 14)).toBe(2);
+  });
+});
+
+describe('vivid colors', () => {
+  const only = (hex: string) => {
+    const [r, g, b] = hexToRgb(hex);
+    return convert(image(40, 40, () => [r, g, b, 255]), { cols: 10, maxColors: 1, smooth: true }).threads[0];
+  };
+  const hue = (hex: string) => {
+    const [, a, b] = hexToLab(hex);
+    return (Math.atan2(b, a) * 180) / Math.PI;
+  };
+
+  it.each(['#0000FF', '#2040D0', '#1E90FF', '#30E030', '#D030E0', '#FF2020', '#FF8000'])('keeps the hue of %s', (hex) => {
+    const gap = Math.abs(hue(only(hex).hex) - hue(hex));
+    expect(Math.min(gap, 360 - gap)).toBeLessThan(15);
+  });
+
+  it('does not turn vivid colors gray', () => {
+    for (const hex of ['#0000FF', '#1E90FF', '#30E030', '#D030E0', '#FF2020']) {
+      const [, a, b] = hexToLab(only(hex).hex);
+      expect(Math.hypot(a, b)).toBeGreaterThan(0.12);
+    }
+  });
+
+  it('matches other colors by plain distance', () => {
+    const muted = hexToLab('#8A7F96');
+    for (const hex of ['#50518D', '#C72B3B', '#8C8C8C']) {
+      expect(mismatch(muted, hexToLab(hex))).toBe(dist2(muted, hexToLab(hex)));
+    }
   });
 });
 

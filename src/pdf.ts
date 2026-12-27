@@ -1,5 +1,10 @@
 import { jsPDF } from 'jspdf';
-import { BLANK, hexToRgb, inkOn, skeins, stitchTotal, type Pattern } from './pattern';
+import { hexToRgb } from './palette';
+import { BLANK, inkOn, skeins, stitchTotal, type Pattern } from './pattern';
+
+/** The built-in PDF fonts only cover Latin-1. */
+export const pdfTitle = (title: string) =>
+  title.replace(/[^\x20-\x7e\xa0-\xff]/g, '').trim() || 'Cross stitch pattern';
 
 export interface PdfOptions {
   title: string;
@@ -22,8 +27,7 @@ export function chartPages(cols: number, rows: number, paper: 'letter' | 'a4') {
 
 export function makePdf(p: Pattern, o: PdfOptions): jsPDF {
   const doc = new jsPDF({ unit: 'mm', format: o.paper, compress: true });
-  // The built-in PDF fonts only cover Latin-1.
-  const title = o.title.replace(/[^\x20-\x7e\xa0-\xff]/g, '').trim() || 'Cross stitch pattern';
+  const title = pdfTitle(o.title);
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
   const fill = (hex: string) => doc.setFillColor(...hexToRgb(hex));
 

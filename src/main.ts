@@ -1,11 +1,13 @@
 import '@fontsource-variable/familjen-grotesk/wght.css';
 import {
-  BORDER, buildCanvas, canvasSize, pitchOf, STEP, to3mf, toStl, type CanvasOptions, type CanvasStyle,
+  BORDER, buildCanvas, canvasSize, pitchOf, planFilaments, STEP, to3mf, toStl, type CanvasOptions, type CanvasStyle, type Filament,
 } from './export3d';
 import {
-  convert, gridSize, inkOn, stitchTotal, withoutThreads, type Pattern, type Pixels,
+  gridSize, inkOn, match, MAX_COLORS, prepare, searchThreads, stitchTotal, suggestThreads, threadByCode,
+  withoutThreads, type DmcColor, type Pattern, type Pixels, type Prepared, type Thread,
 } from './pattern';
 import { drawChart, drawStitched } from './render';
+import { layoutOverlay, type Paper } from './sheets';
 import { sampleImage } from './sample';
 import type { Viewer } from './viewer3d';
 import { wordmark } from './wordmark';
@@ -25,7 +27,9 @@ let source: Pixels;
 let title = 'Toadstool';
 let full: Pattern;      // every thread found in the image
 let pattern: Pattern;   // without the threads the user skipped
+let prepared: Prepared;
 let skipped = new Set<string>();
+let added: string[] = [];
 let highlight: string | null = null;
 let view: View = 'stitched';
 let viewer: Viewer | null = null;
@@ -35,6 +39,7 @@ const canvasOptions = (): CanvasOptions => ({
   mesh: Number(selected('mesh')),
   thickness: Number(selected('thickness')),
   style: selected('style') as CanvasStyle,
+  filaments: Number(selected('filaments')),
 });
 
 // ---- Loading images
@@ -61,6 +66,7 @@ async function load(file: File) {
     source = toPixels(image, image.naturalWidth || 800, image.naturalHeight || 800);
     title = file.name.replace(/\.[^.]+$/, '') || 'Pattern';
     skipped = new Set();
+    added = [];
     problem.hidden = true;
     $('pick-label').textContent = 'Choose another image';
     $('file-hint').textContent = file.name;
@@ -76,9 +82,13 @@ async function load(file: File) {
 // ---- Drawing
 
 function update() {
-  full = convert(source, {
-    cols: Number(cols.value), maxColors: Number(colors.value), smooth: smooth.checked,
-  });
+  prepared = prepare(source, { cols: Number(cols.value), smooth: smooth.checked });
+  rematch();
+}
+
+/** Match colors again without going back to the image. */
+function rematch() {
+  full = match(prepared, { maxColors: Number(colors.value), smooth: smooth.checked, added });
   refresh();
 }
 
@@ -88,6 +98,7 @@ function refresh() {
   $('cols-out').textContent = cols.value;
   $('colors-out').textContent = colors.value;
   drawThreads();
+  drawOffers();
   drawFacts();
   void drawView();
 }
@@ -136,10 +147,13 @@ function drawFacts() {
 
   const o = canvasOptions();
   const size = canvasSize(pattern.cols, pattern.rows, o, n);
+  const plan = o.style === 'color' ? planFilaments(pattern, o.filaments) : [];
+  drawFilaments(plan);
+  const shared = plan.some((f) => f.threads.length > (f.match ? 1 : 0));
   const marking = {
-    color: `Needs ${n + 1} filaments: one for the canvas and one per thread color.`,
+    color: `Uses ${plan.length} ${plan.length === 1 ? 'filament' : 'filaments'}.${shared ? ' Some threads look the same on the canvas, so keep the chart beside you.' : ''}`,
     raised: `Each color sits one ${STEP} mm layer higher than the last, in thread list order.`,
-    plain: 'Follow the paper chart while you stitch.',
+    plain: 'One filament in any color. Use the paper overlay below to see the pattern.',
   }[o.style];
   const tall = o.style === 'raised' && n > 8 ? ' With this many colors the steps get tall. Try 8 or fewer.' : '';
   $('canvas-facts').textContent =
@@ -150,13 +164,92 @@ function drawFacts() {
   $('bed-problem').firstElementChild!.textContent = `This is larger than a ${bed} mm bed.`;
   $('save-3d').textContent = o.style === 'color' ? 'Download 3MF' : 'Download STL';
 
-  for (const id of ['save-pdf', 'save-3d']) $<HTMLButtonElement>(id).disabled = n === 0;
+  const { sheets } = layoutOverlay(pattern, o.mesh, selected('paper-size') as Paper);
+  const paperName = selected('paper-size') === 'a4' ? 'A4' : 'Letter';
+  $('overlay-facts').textContent =
+    `${sheets.length} ${paperName} ${sheets.length === 1 ? 'sheet' : 'sheets to tape together'}, plus a thread key. Print at 100% scale.`;
+
+  for (const id of ['save-pdf', 'save-3d', 'save-overlay']) $<HTMLButtonElement>(id).disabled = n === 0;
+}
+
+const listedCodes = () => [...new Set([...full.threads.map((t) => t.code), ...added])];
+
+function offer(c: DmcColor) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.setAttribute('aria-label', `Add ${c.code} ${c.name}`);
+  const swatch = document.createElement('span');
+  swatch.className = 'swatch';
+  swatch.style.background = c.hex;
+  const text = document.createElement('span');
+  text.textContent = `${c.code} ${c.name}`;
+  button.append(swatch, text);
+  button.onclick = () => {
+    added.push(c.code);
+    skipped.delete(c.code);
+    $<HTMLInputElement>('search').value = '';
+    rematch();
+  };
+  return button;
+}
+
+function drawResults() {
+  const listed = listedCodes();
+  const isFull = listed.length >= MAX_COLORS;
+  const query = $<HTMLInputElement>('search').value;
+  const found = isFull ? [] : searchThreads(query, 8);
+  const fresh = found.filter((c) => !listed.includes(c.code));
+  $('results').replaceChildren(...fresh.map(offer));
+  if (query.trim() && !isFull && !fresh.length) {
+    const none = document.createElement('p');
+    none.className = 'hint';
+    none.textContent = found.length ? 'Already in your thread list.' : 'No DMC thread matches. Try a number or a color word.';
+    $('results').append(none);
+  }
+}
+
+function drawOffers() {
+  const listed = listedCodes();
+  const isFull = listed.length >= MAX_COLORS;
+  const suggestions = isFull ? [] : suggestThreads(prepared, listed, 6);
+  $('suggested').hidden = suggestions.length === 0;
+  $('suggestions').replaceChildren(...suggestions.map(offer));
+
+  drawResults();
+
+  const idle = added.filter((code) => !full.threads.some((t) => t.code === code));
+  $('add-note').textContent = isFull
+    ? `A pattern can have up to ${MAX_COLORS} colors. Remove one or lower the limit to add another.`
+    : idle.length
+      ? `No stitches for ${idle.join(', ')} yet. Every stitch is closer to another thread.`
+      : 'Colors you add do not count toward the limit above.';
+}
+
+function drawFilaments(plan: Filament[]) {
+  $('filaments-field').hidden = plan.length === 0;
+  $('filament-list').replaceChildren(...plan.map((f) => {
+    const row = document.createElement('li');
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.background = f.hex;
+    const codes = f.threads.map((t) => t.code).join(', ');
+    const text = document.createElement('span');
+    text.textContent = f.match
+      ? `${f.match.name}, for ${codes}`
+      : `White canvas${codes ? `, also for ${codes}` : ''}`;
+    row.append(swatch, text);
+    return row;
+  }));
 }
 
 function drawThreads() {
   const list = $('threads');
   const focused = document.activeElement?.closest<HTMLElement>('#threads button')?.dataset;
-  list.replaceChildren(...full.threads.map((t) => {
+  // An added color may win no stitches, but still needs a row so it can be removed.
+  const unused: Thread[] = added.filter((code) => !full.threads.some((t) => t.code === code))
+    .map((code) => ({ ...threadByCode(code), symbol: '', count: 0 }));
+  list.replaceChildren(...[...full.threads, ...unused].map((t) => {
+    const mine = added.includes(t.code);
     const off = skipped.has(t.code);
     const row = document.createElement('li');
     row.classList.toggle('skipped', off);
@@ -165,7 +258,7 @@ function drawThreads() {
     const find = document.createElement('button');
     find.type = 'button';
     find.className = 'find';
-    find.disabled = off;
+    find.disabled = off || t.count === 0;
     find.dataset.key = `find-${t.code}`;
     find.setAttribute('aria-pressed', String(highlight === t.code));
     const cell = (cls: string, text: string) => {
@@ -184,9 +277,17 @@ function drawThreads() {
     skip.type = 'button';
     skip.className = 'link skip';
     skip.dataset.key = `skip-${t.code}`;
-    skip.textContent = off ? 'Use' : 'Skip';
-    skip.setAttribute('aria-label', `${off ? 'Use' : 'Skip'} ${t.code} ${t.name}`);
-    skip.onclick = () => { if (!skipped.delete(t.code)) skipped.add(t.code); refresh(); };
+    skip.textContent = mine ? 'Remove' : off ? 'Use' : 'Skip';
+    skip.setAttribute('aria-label', `${skip.textContent} ${t.code} ${t.name}`);
+    skip.onclick = () => {
+      if (mine) {
+        added = added.filter((code) => code !== t.code);
+        rematch();
+      } else {
+        if (!skipped.delete(t.code)) skipped.add(t.code);
+        refresh();
+      }
+    };
     row.append(find, skip);
     return row;
   }));
@@ -203,10 +304,10 @@ function setView(next: View) {
 
 // ---- Saving
 
-function save(blob: Blob, extension: string) {
+function save(blob: Blob, extension: string, suffix = '') {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `${title.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'pattern'}.${extension}`;
+  a.download = `${title.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'pattern'}${suffix}.${extension}`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 }
@@ -229,7 +330,7 @@ $('save-pdf').onclick = (e) => busy(e.currentTarget as HTMLButtonElement, async 
   const doc = makePdf(pattern, {
     title,
     fabricCount: Number(selected('fabric')),
-    paper: selected('paper-size') as 'letter' | 'a4',
+    paper: selected('paper-size') as Paper,
     color: $<HTMLInputElement>('pdf-color').checked,
   });
   save(doc.output('blob'), 'pdf');
@@ -242,11 +343,21 @@ $('save-3d').onclick = (e) => busy(e.currentTarget as HTMLButtonElement, () => {
   else save(new Blob([toStl(parts[0].mesh)], { type: 'model/stl' }), 'stl');
 });
 
+$('save-overlay').onclick = (e) => busy(e.currentTarget as HTMLButtonElement, async () => {
+  const { makeOverlay } = await import('./overlay');
+  const doc = makeOverlay(pattern, {
+    title, mesh: canvasOptions().mesh, paper: selected('paper-size') as Paper,
+  });
+  save(doc.output('blob'), 'pdf', ' overlay');
+});
+
 // ---- Controls
 
-for (const input of [cols, colors, smooth]) input.oninput = update;
-for (const id of ['fabric', 'bed']) $(id).onchange = drawFacts;
-for (const id of ['mesh', 'thickness', 'style']) $(id).onchange = () => { drawFacts(); setView('canvas'); };
+for (const input of [cols, smooth]) input.oninput = update;
+colors.oninput = rematch;
+$('search').oninput = drawResults;
+for (const id of ['fabric', 'bed', 'paper-size']) $(id).onchange = drawFacts;
+for (const id of ['mesh', 'thickness', 'style', 'filaments']) $(id).onchange = () => { drawFacts(); setView('canvas'); };
 $('fit-bed').onclick = () => {
   const most = Math.floor(Number(selected('bed')) / pitchOf(canvasOptions().mesh)) - 2 * BORDER;
   let n = Math.min(most, Number(cols.max));

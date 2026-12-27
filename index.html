@@ -53,6 +53,16 @@
       <h2>Threads</h2>
       <p class="hint">Select a thread to find it in the pattern. Skip one to leave it unstitched, such as a background.</p>
       <ul class="threads" id="threads"></ul>
+      <h3>Add a color</h3>
+      <div id="suggested">
+        <p class="hint">In your image, but not in the pattern yet:</p>
+        <div class="offers" id="suggestions"></div>
+      </div>
+      <label class="search">Find a DMC thread
+        <input type="search" id="search" placeholder="Number or name, such as 550 or violet" autocomplete="off">
+      </label>
+      <div class="offers" id="results" aria-live="polite"></div>
+      <p class="hint" id="add-note"></p>
     </section>
 
     <section>
@@ -110,13 +120,29 @@
           <select id="style">
             <option value="color">Color of each cell</option>
             <option value="raised">Height of each cell</option>
-            <option value="plain">None</option>
+            <option value="plain">None, use an overlay</option>
+          </select>
+        </label>
+        <label id="filaments-field">Filaments
+          <select id="filaments">
+            <option value="2">Up to 2</option>
+            <option value="3">Up to 3</option>
+            <option value="4" selected>Up to 4</option>
+            <option value="5">Up to 5</option>
+            <option value="8">Up to 8</option>
+            <option value="16">Up to 16</option>
+            <option value="99">One per thread</option>
           </select>
         </label>
       </div>
+      <ul class="filaments" id="filament-list"></ul>
       <p class="hint" id="canvas-facts"></p>
       <p class="problem" id="bed-problem" hidden><span></span> <button type="button" class="link" id="fit-bed">Fit to bed</button></p>
       <button type="button" class="button" id="save-3d">Download 3MF</button>
+      <h3>Paper overlay</h3>
+      <p class="hint">Shows every color without buying filament. Print the canvas in any one color, lay this full-size sheet on top, stitch through both, then tear the paper away.</p>
+      <p class="hint" id="overlay-facts"></p>
+      <button type="button" class="button" id="save-overlay">Download overlay PDF</button>
     </section>
 
     <footer class="hint">Thread colors are screen approximations. Data by <a href="https://makebead.com">MakeBead</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Not affiliated with DMC.</footer>

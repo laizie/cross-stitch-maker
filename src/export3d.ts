@@ -1,6 +1,7 @@
 import { strToU8, zipSync } from 'fflate';
 import { plate, type Mesh } from './mesh';
-import { BLANK, type Pattern } from './pattern';
+import { balanceFamilies, choosePalette, dist2, hexToLab, nearest } from './palette';
+import { BLANK, type Pattern, type Thread } from './pattern';
 
 export type CanvasStyle = 'color' | 'raised' | 'plain';
 
@@ -10,6 +11,8 @@ export interface CanvasOptions {
   /** Plate thickness in mm. */
   thickness: number;
   style: CanvasStyle;
+  /** Most filaments a color print may use, including the canvas itself. */
+  filaments: number;
 }
 
 export interface Part {
@@ -37,6 +40,43 @@ export function canvasSize(cols: number, rows: number, o: CanvasOptions, threads
   };
 }
 
+/** Color distance within which a thread can pass for bare canvas. */
+const LIKE_CANVAS = 0.06;
+
+export interface Filament {
+  hex: string;
+  /** The thread this filament should match, or null for the canvas itself. */
+  match: Thread | null;
+  /** Every thread printed in this filament. */
+  threads: Thread[];
+}
+
+/**
+ * Share filaments between similar threads. The canvas comes first and also stands
+ * in for white threads, which frees a filament for the rest. Anything darker gets
+ * a real filament, or it would vanish into the unstitched area around it.
+ */
+export function planFilaments(p: Pattern, limit: number): Filament[] {
+  const canvas: Filament = { hex: BASE_HEX, match: null, threads: [] };
+  const own = (t: Thread): Filament => ({ hex: t.hex, match: t, threads: [] });
+  if (p.threads.length < limit) {
+    return [canvas, ...p.threads.map((t) => ({ ...own(t), threads: [t] }))];
+  }
+  const labs = p.threads.map((t) => hexToLab(t.hex));
+  const base = hexToLab(BASE_HEX);
+  const isWhite = labs.map((lab) => dist2(lab, base) < LIKE_CANVAS ** 2);
+  const visible = p.threads
+    .map((t, i) => ({ lab: labs[i], weight: t.count }))
+    .filter((_, i) => !isWhite[i]);
+  const chosen = choosePalette(balanceFamilies(visible), labs, limit - 1).sort((a, b) => a - b);
+  const colored = chosen.map((i) => own(p.threads[i]));
+  const colors = chosen.map((i) => labs[i]);
+  p.threads.forEach((t, i) => {
+    (isWhite[i] ? canvas : colored[nearest(labs[i], colors)]).threads.push(t);
+  });
+  return [canvas, ...colored];
+}
+
 export function buildCanvas(p: Pattern, o: CanvasOptions): Part[] {
   const pitch = pitchOf(o.mesh);
   const grid = { cols: p.cols + 2 * BORDER, rows: p.rows + 2 * BORDER, pitch, hole: pitch / 2 };
@@ -48,13 +88,19 @@ export function buildCanvas(p: Pattern, o: CanvasOptions): Part[] {
   const T = o.thickness;
 
   if (o.style === 'color') {
+    const plan = planFilaments(p, o.filaments);
+    const filamentOf = p.threads.map((t) => plan.findIndex((f) => f.threads.includes(t)));
+    const filamentAt = (x: number, y: number) => {
+      const t = threadAt(x, y);
+      return t === BLANK ? 0 : filamentOf[t];
+    };
     // Colored cells are inlaid, so the finished surface is flat.
     return [
       { name: 'Canvas', hex: BASE_HEX,
-        mesh: plate(grid, 0, (x, y) => (threadAt(x, y) === BLANK ? T : T - INLAY)) },
-      ...p.threads.map((t, i) => ({
-        name: `DMC ${t.code} ${t.name}`, hex: t.hex,
-        mesh: plate(grid, T - INLAY, (x, y) => (threadAt(x, y) === i ? T : null)),
+        mesh: plate(grid, 0, (x, y) => (filamentAt(x, y) === 0 ? T : T - INLAY)) },
+      ...plan.slice(1).map((f, i) => ({
+        name: `DMC ${f.threads.map((t) => t.code).join(', ')} ${f.match!.name}`, hex: f.hex,
+        mesh: plate(grid, T - INLAY, (x, y) => (filamentAt(x, y) === i + 1 ? T : null)),
       })),
     ];
   }

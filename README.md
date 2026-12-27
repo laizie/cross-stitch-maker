@@ -8,11 +8,12 @@ Turn a picture into a cross stitch pattern, then print the chart or 3D print a c
 
 1. Choose, drop or paste an image.
 2. Set how many stitches across and how many colors. Colors are matched to DMC thread.
-3. Skip any thread you want left unstitched, such as a background.
+3. Skip any thread you want left unstitched, such as a background, or add colors from the suggestions or by DMC number.
 4. Download a file:
    - **PDF**: preview, thread key with skein estimates, and a chart split across pages.
-   - **3MF**: a stitchable canvas with one part per thread color, for multicolor printers.
+   - **3MF**: a stitchable canvas for multicolor printers, with one part per filament. Set how many filaments you have and similar threads share one; the canvas itself stands in for white.
    - **STL**: the same canvas in one color. Each thread can be marked by its height, or left out.
+   - **Overlay PDF**: the pattern in color at the exact size of the canvas. Lay it on a plain canvas, stitch through both and tear the paper away, so one filament is enough.
 
 ## Develop
 
@@ -27,10 +28,12 @@ Pushing to `main` runs the tests and deploys to GitHub Pages.
 
 | File | Job |
 | --- | --- |
-| `src/pattern.ts` | Image to pattern: averaging, color clustering, DMC matching |
+| `src/pattern.ts` | Image to pattern: one color per stitch, DMC matching |
+| `src/palette.ts` | Color distance and choosing the best few colors |
 | `src/mesh.ts` | Watertight mesh for a plate with square holes |
 | `src/export3d.ts` | Canvas parts, STL and 3MF files |
 | `src/pdf.ts` | Printable chart |
+| `src/overlay.ts`, `src/sheets.ts` | Full-size overlay and how it splits across sheets |
 | `src/render.ts`, `src/viewer3d.ts` | On-screen previews |
 
 ## Credits

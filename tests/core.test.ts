@@ -1,9 +1,13 @@
-import { strFromU8, unzipSync } from 'fflate';
+import { strFromU8, unzipSync, unzlibSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { buildCanvas, canvasSize, INLAY, to3mf, toStl, type CanvasStyle } from '../src/export3d';
+import { buildCanvas, canvasSize, INLAY, planFilaments, to3mf, toStl, type CanvasStyle } from '../src/export3d';
 import type { Mesh } from '../src/mesh';
+import { makeOverlay } from '../src/overlay';
+import { layoutOverlay } from '../src/sheets';
 import { makePdf } from '../src/pdf';
-import { BLANK, convert, skeins, withoutThreads, type Pattern, type Pixels } from '../src/pattern';
+import {
+  BLANK, convert, prepare, searchThreads, skeins, suggestThreads, withoutThreads, type Pattern, type Pixels,
+} from '../src/pattern';
 
 function image(width: number, height: number, color: (x: number, y: number) => number[]): Pixels {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -74,10 +78,51 @@ describe('convert', () => {
     expect(p.rows).toBe(200);
     expect(p.threads.reduce((n, t) => n + t.count, 0)).toBe(p.cols * p.rows);
   });
+  it('does not invent blended colors along edges', () => {
+    const src = image(95, 95, (x) => (x < 48 ? [200, 0, 0, 255] : [255, 255, 255, 255]));
+    expect(convert(src, { cols: 10, maxColors: 14, smooth: false }).threads.length).toBe(2);
+  });
   it('smooths lone stitches only when asked', () => {
     const src = image(9, 9, (x, y) => (x === 4 && y === 4 ? [255, 0, 0, 255] : [255, 255, 255, 255]));
     expect(convert(src, { cols: 9, maxColors: 4, smooth: true }).threads.length).toBe(1);
     expect(convert(src, { cols: 9, maxColors: 4, smooth: false }).threads.length).toBe(2);
+  });
+  /** Blue sky shading over most of the image, green ground, and a small purple patch. */
+  const landscape = image(120, 120, (x, y) => {
+    if (x >= 60 && x < 66 && y >= 100 && y < 106) return [122, 63, 160, 255];
+    if (y >= 90) return [40, 150 - y, 30, 255];
+    return [20 + y * 2, 70 + y * 1.6, 150 + y, 255];
+  });
+  const patch = (p: Pattern) => p.threads[p.cells[51 * 60 + 31]];
+
+  it('gives a small distinct color a thread before adding shades of a large one', () => {
+    const p = convert(landscape, { cols: 60, maxColors: 5, smooth: true });
+    expect(patch(p).count).toBeLessThan(20);
+  });
+  it('adds chosen colors on top of the limit, up to 40 in all', () => {
+    const opts = { cols: 60, maxColors: 2, smooth: true };
+    const before = convert(landscape, opts), after = convert(landscape, { ...opts, added: ['3837'] });
+    expect(before.threads.length).toBe(2);
+    expect(after.threads.length).toBe(3);
+    expect(patch(after).code).toBe('3837');
+    const noisy = image(100, 100, (x, y) => [(x * 37) % 256, (y * 53) % 256, (x * y) % 256, 255]);
+    const most = convert(noisy, { cols: 100, maxColors: 40, smooth: false, added: ['310', '666', '3837'] });
+    expect(most.threads.length).toBeLessThanOrEqual(40);
+    expect(most.threads.every((t) => t.symbol)).toBe(true);
+  });
+  it('suggests colors that are in the image but not in the pattern', () => {
+    const opts = { cols: 60, maxColors: 2, smooth: true };
+    const used = convert(landscape, opts).threads.map((t) => t.code);
+    const ideas = suggestThreads(prepare(landscape, opts), used, 6).map((t) => t.code);
+    expect(ideas.length).toBeGreaterThan(2);
+    expect(ideas.some((c) => used.includes(c))).toBe(false);
+    expect(patch(convert(landscape, { ...opts, added: ideas })).count).toBeLessThan(20);
+  });
+  it('finds threads by number or name', () => {
+    expect(searchThreads('310', 5)[0].code).toBe('310');
+    expect(searchThreads('dmc 550', 5)[0].code).toBe('550');
+    expect(searchThreads('violet dark', 8).every((t) => /violet/i.test(t.name) && /dark/i.test(t.name))).toBe(true);
+    expect(searchThreads('  ', 5)).toEqual([]);
   });
   it('skips threads and keeps the other symbols', () => {
     const p = convert(image(20, 20, (x) => (x < 12 ? [0, 0, 0, 255] : [255, 255, 255, 255])), { cols: 20, maxColors: 2, smooth: true });
@@ -95,7 +140,7 @@ describe('3D canvas', () => {
   for (const style of ['color', 'raised', 'plain'] as CanvasStyle[]) {
     it(`builds watertight ${style} parts with the expected volume`, () => {
       const p = randomPattern(13, 9, 4);
-      const o = { mesh: 7, thickness: 1.2, style };
+      const o = { mesh: 7, thickness: 1.2, style, filaments: 99 };
       const parts = buildCanvas(p, o);
       expect(parts.length).toBe(style === 'color' ? 5 : 1);
       parts.forEach((part) => expectWatertight(part.mesh));
@@ -117,12 +162,29 @@ describe('3D canvas', () => {
     const cells = new Int16Array(9).fill(BLANK);
     cells[0] = 0; // top left
     const p: Pattern = { cols: 3, rows: 3, cells, threads: [{ code: '1', name: 'n', hex: '#000000', symbol: 'X', count: 1 }] };
-    const { positions } = buildCanvas(p, { mesh: 5.08, thickness: 1, style: 'color' })[1].mesh;
+    const { positions } = buildCanvas(p, { mesh: 5.08, thickness: 1, style: 'color', filaments: 99 })[1].mesh;
     expect(Math.max(...positions.filter((_, i) => i % 3 === 0))).toBeCloseTo(10);
     expect(Math.min(...positions.filter((_, i) => i % 3 === 1))).toBeCloseTo(15);
   });
+  it('shares filaments within the limit and covers every stitch once', () => {
+    const p = randomPattern(12, 10, 6);
+    ['#FFFFFF', '#C72B3B', '#871723', '#557822', '#C0B090', '#E8E0D0'].forEach((hex, i) => { p.threads[i].hex = hex; });
+    const plan = planFilaments(p, 4);
+    expect(plan.length).toBe(4);
+    expect(plan.flatMap((f) => f.threads).length).toBe(6);
+    expect(plan[0].threads).toEqual([p.threads[0]]); // white uses the canvas, beige does not
+    const o = { mesh: 7, thickness: 1.2, style: 'color' as const };
+    const parts = buildCanvas(p, { ...o, filaments: 4 });
+    expect(parts.length).toBe(4);
+    parts.forEach((part) => expectWatertight(part.mesh));
+    const total = (all: typeof parts) => all.reduce((v, q) => v + volume(q.mesh), 0);
+    expect(total(parts)).toBeCloseTo(total(buildCanvas(p, { ...o, filaments: 99 })), 3);
+  });
+  it('gives each thread its own filament when there are enough', () => {
+    expect(planFilaments(randomPattern(8, 8, 3), 4).map((f) => f.threads.length)).toEqual([0, 1, 1, 1]);
+  });
   it('writes valid STL and 3MF containers', () => {
-    const parts = buildCanvas(randomPattern(6, 5, 3), { mesh: 7, thickness: 1.2, style: 'color' });
+    const parts = buildCanvas(randomPattern(6, 5, 3), { mesh: 7, thickness: 1.2, style: 'color', filaments: 99 });
     const stl = toStl(parts[0].mesh);
     expect(stl.length).toBe(84 + (parts[0].mesh.indices.length / 3) * 50);
     const files = unzipSync(to3mf(parts));
@@ -139,5 +201,68 @@ describe('PDF', () => {
     expect(makePdf(p, o).getNumberOfPages()).toBe(1 + 3);
     p.cells.forEach((_, n) => { if (n % 110 >= 100) p.cells[n] = BLANK; });
     expect(makePdf(p, o).getNumberOfPages()).toBe(1 + 2);
+  });
+});
+
+describe('paper overlay', () => {
+  /** Drawing commands of each page, converted to mm from the top left. */
+  function pages(p: Pattern, mesh: number) {
+    const doc = makeOverlay(p, { title: 'Test', mesh, paper: 'letter' });
+    const height = doc.internal.pageSize.getHeight();
+    const raw = new Uint8Array(doc.output('arraybuffer'));
+    const text = strFromU8(raw, true);
+    const found: { rects: number[][]; circles: number[][] }[] = [];
+    for (const m of text.matchAll(/\/Length (\d+)[^>]*>>\s*stream\r?\n/g)) {
+      const start = m.index + m[0].length;
+      let body: string;
+      try { body = strFromU8(unzlibSync(raw.subarray(start, start + Number(m[1]))), true); } catch { continue; }
+      if (!/ re\n/.test(body)) continue;
+      const mm = (v: string) => (Number(v) * 25.4) / 72;
+      found.push({
+        rects: [...body.matchAll(/([\d.-]+) ([\d.-]+) ([\d.-]+) ([\d.-]+) re/g)]
+          .map((r) => [mm(r[1]), height - mm(r[2]), mm(r[3]), Math.abs(mm(r[4]))]),
+        // A circle starts at its rightmost point; its first curve ends at the top.
+        circles: [...body.matchAll(/([\d.-]+) ([\d.-]+) m\s+(?:[\d.-]+ ){4}([\d.-]+) ([\d.-]+) c/g)]
+          .map((c) => [mm(c[3]), height - mm(c[2])]),
+      });
+    }
+    return found;
+  }
+
+  it('puts every needle mark on a hole of the 3D canvas', () => {
+    const p = randomPattern(12, 9, 3);
+    for (const mesh of [5, 7, 10]) {
+      const pitch = 25.4 / mesh;
+      const [{ rects, circles }] = pages(p, mesh);
+      expect(rects.length).toBe(p.cells.filter((c) => c !== BLANK).length);
+      rects.forEach(([, , w, h]) => { expect(w).toBeCloseTo(pitch, 2); expect(h).toBeCloseTo(pitch, 2); });
+      expect(circles.length).toBeGreaterThan(100);
+
+      // Hole centers of the real mesh, found from the midpoints of its hole walls.
+      const size = canvasSize(12, 9, { mesh, thickness: 1.2, style: 'plain', filaments: 4 }, 3);
+      const [{ mesh: solid }] = buildCanvas(p, { mesh, thickness: 1.2, style: 'plain', filaments: 4 });
+      const axis = (k: number) => [...new Set(solid.positions.filter((_, i) => i % 3 === k).map((v) => v.toFixed(4)))]
+        .map(Number).sort((a, b) => a - b).slice(1, -1);
+      // Per grid line: one hole wall, the line itself (from the outer rim), the other wall.
+      const centers = (vs: number[]) => vs.filter((_, i) => i % 3 === 0).map((v, i) => (v + vs[i * 3 + 2]) / 2);
+      const holesX = centers(axis(0)), holesY = centers(axis(1));
+      expect([holesX.length, holesY.length]).toEqual([13, 10]);
+      circles.forEach(([x, y]) => {
+        const cx = x - 10, cy = size.y - (y - 24); // sheet margin and header; the bed counts from the front
+        expect(Math.min(...holesX.map((h) => Math.abs(h - cx)))).toBeLessThan(0.02);
+        expect(Math.min(...holesY.map((h) => Math.abs(h - cy)))).toBeLessThan(0.02);
+      });
+    }
+  });
+  it('covers large patterns with sheets that share one cell', () => {
+    const p = randomPattern(120, 90, 3);
+    const { sheets } = layoutOverlay(p, 7, 'letter');
+    const seen = new Set<number>();
+    for (const s of sheets) {
+      for (let y = s.y0; y < s.y0 + s.ny; y++) for (let x = s.x0; x < s.x0 + s.nx; x++) seen.add(y * 122 + x);
+    }
+    expect(seen.size).toBe(122 * 92);
+    const row = sheets.filter((s) => s.y0 === 0);
+    expect(row[1].x0).toBe(row[0].x0 + row[0].nx - 1);
   });
 });

@@ -1,4 +1,5 @@
-import { BLANK, hexToRgb, inkOn, type Pattern } from './pattern';
+import { hexToRgb } from './palette';
+import { BLANK, inkOn, type Pattern } from './pattern';
 
 function shade(hex: string, by: number): string {
   return `rgb(${hexToRgb(hex).map((c) => Math.round(Math.min(255, c * by))).join(' ')})`;

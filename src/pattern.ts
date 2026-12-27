@@ -1,4 +1,7 @@
 import dmcData from './dmc.json';
+import {
+  balanceFamilies, choosePalette, dist2, hexToLab, nearest, rgbToLab, suggestColors, tally, type Lab, type Weighted,
+} from './palette';
 
 export interface Thread {
   code: string;
@@ -27,6 +30,8 @@ export interface ConvertOptions {
   maxColors: number;
   /** Recolor stitches that have no neighbor in the same color. */
   smooth: boolean;
+  /** DMC codes to include on top of `maxColors`. */
+  added?: string[];
 }
 
 export const BLANK = -1;
@@ -36,45 +41,9 @@ export const MAX_COLORS = 40;
 // Characters that are hard to confuse when printed small.
 const SYMBOLS = 'XSAHTNEVKPZRUCYFLWJDM34679#+%&?=@<>/*$~^';
 
-type Lab = [number, number, number];
-
-export function hexToRgb(hex: string): [number, number, number] {
-  const n = parseInt(hex.slice(1), 16);
-  return [n >> 16, (n >> 8) & 255, n & 255];
-}
-
-/** sRGB to OKLab, where straight-line distance is close to perceived difference. */
-export function rgbToLab(r: number, g: number, b: number): Lab {
-  const lin = (c: number) => {
-    c /= 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  const R = lin(r), G = lin(g), B = lin(b);
-  const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
-  const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
-  const s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
-  return [
-    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
-  ];
-}
-
 const DMC = (dmcData as string[][]).map(([code, name, hex]) => ({
-  code, name, hex, lab: rgbToLab(...hexToRgb(hex)),
+  code, name, hex, lab: hexToLab(hex),
 }));
-
-const dist2 = (a: Lab, b: Lab) =>
-  (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
-
-function nearest(color: Lab, options: Lab[]): number {
-  let best = 0, bestD = Infinity;
-  for (let i = 0; i < options.length; i++) {
-    const d = dist2(color, options[i]);
-    if (d < bestD) { bestD = d; best = i; }
-  }
-  return best;
-}
 
 export function gridSize(width: number, height: number, cols: number) {
   let rows = Math.max(1, Math.round((cols * height) / width));
@@ -85,64 +54,88 @@ export function gridSize(width: number, height: number, cols: number) {
   return { cols, rows };
 }
 
-/** Average the pixels under each stitch. Mostly transparent stitches become null. */
+type Rgb = [number, number, number];
+
+function mean(pixels: Rgb[]): Rgb {
+  const sum: Rgb = [0, 0, 0];
+  for (const p of pixels) { sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2]; }
+  return [sum[0] / pixels.length, sum[1] / pixels.length, sum[2] / pixels.length];
+}
+
+const rgbGap = (a: Rgb, b: Rgb) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const farthest = (from: Rgb, pixels: Rgb[]) =>
+  pixels.reduce((far, p) => (rgbGap(p, from) > rgbGap(far, from) ? p : far));
+
+/** RGB distance above which a stitch is treated as crossing an edge. */
+const EDGE = 70;
+
+/**
+ * One color for a stitch. Where the stitch straddles an edge, take the side that
+ * covers more of it: averaging would invent a color found in neither side.
+ */
+function stitchColor(pixels: Rgb[]): Rgb {
+  const middle = mean(pixels);
+  let a = farthest(middle, pixels), b = farthest(a, pixels);
+  if (rgbGap(a, b) < EDGE) return middle;
+  let sideA = pixels, sideB: Rgb[] = [];
+  for (let i = 0; i < 4; i++) {
+    sideA = []; sideB = [];
+    for (const p of pixels) (rgbGap(p, a) <= rgbGap(p, b) ? sideA : sideB).push(p);
+    if (!sideA.length || !sideB.length) return middle;
+    a = mean(sideA); b = mean(sideB);
+  }
+  if (rgbGap(a, b) < EDGE) return middle;
+  return sideA.length >= sideB.length ? a : b;
+}
+
+/** The color of each stitch. Mostly transparent stitches become null. */
 function downsample(src: Pixels, cols: number, rows: number): (Lab | null)[] {
   const out: (Lab | null)[] = [];
   for (let y = 0; y < rows; y++) {
     const y0 = Math.floor((y * src.height) / rows);
     const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * src.height) / rows));
+    const stepY = Math.ceil((y1 - y0) / 10); // about 100 samples per stitch is plenty
     for (let x = 0; x < cols; x++) {
       const x0 = Math.floor((x * src.width) / cols);
       const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * src.width) / cols));
-      let r = 0, g = 0, b = 0, a = 0;
-      for (let py = y0; py < y1; py++) {
-        for (let px = x0; px < x1; px++) {
+      const stepX = Math.ceil((x1 - x0) / 10);
+      const solid: Rgb[] = [];
+      let seen = 0;
+      for (let py = y0; py < y1; py += stepY) {
+        for (let px = x0; px < x1; px += stepX) {
           const i = (py * src.width + px) * 4;
-          const w = src.data[i + 3];
-          r += src.data[i] * w;
-          g += src.data[i + 1] * w;
-          b += src.data[i + 2] * w;
-          a += w;
+          seen++;
+          if (src.data[i + 3] >= 128) solid.push([src.data[i], src.data[i + 1], src.data[i + 2]]);
         }
       }
-      const covered = a / ((y1 - y0) * (x1 - x0) * 255);
-      out.push(covered < 0.5 ? null : rgbToLab(r / a, g / a, b / a));
+      out.push(solid.length * 2 < seen ? null : rgbToLab(...stitchColor(solid)));
     }
   }
   return out;
 }
 
-/** k-means with a fixed seed, so the same image and settings give the same pattern. */
-function cluster(points: Lab[], k: number): Lab[] {
-  let seed = 7;
-  const random = () => {
-    seed = (seed * 48271) % 2147483647;
-    return seed / 2147483647;
-  };
-  let centers: Lab[] = [points[Math.floor(random() * points.length)]];
-  const d = points.map((p) => dist2(p, centers[0]));
-  while (centers.length < k) {
-    const total = d.reduce((sum, v) => sum + v, 0);
-    if (total < 1e-9) break;
-    let target = random() * total;
-    let pick = d.findIndex((v) => (target -= v) <= 0);
-    if (pick < 0) pick = points.length - 1; // rounding left a remainder
-    const next = points[pick];
-    centers.push(next);
-    points.forEach((p, i) => { d[i] = Math.min(d[i], dist2(p, next)); });
-  }
-  for (let iter = 0; iter < 16; iter++) {
-    const sums = centers.map(() => [0, 0, 0, 0]);
-    for (const p of points) {
-      const s = sums[nearest(p, centers)];
-      s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++;
+/** Color distance within which neighboring stitches belong to the same patch. */
+const PATCH = 0.12;
+
+/**
+ * Weigh each stitch by how much it is part of a patch of similar color, so real
+ * details count and stray stitches along edges do not claim a thread.
+ */
+function weighPatches(labs: (Lab | null)[], cols: number, rows: number, smooth: boolean): Weighted[] {
+  const out: Weighted[] = [];
+  labs.forEach((lab, i) => {
+    if (!lab) return;
+    const x = i % cols, y = Math.floor(i / cols);
+    let alike = 0;
+    for (let ny = Math.max(0, y - 1); ny <= Math.min(rows - 1, y + 1); ny++) {
+      for (let nx = Math.max(0, x - 1); nx <= Math.min(cols - 1, x + 1); nx++) {
+        const other = labs[ny * cols + nx];
+        if (other && (nx !== x || ny !== y) && dist2(lab, other) < PATCH ** 2) alike++;
+      }
     }
-    centers = centers.map((c, i) => {
-      const [l, a, b, n] = sums[i];
-      return n ? [l / n, a / n, b / n] : c;
-    });
-  }
-  return centers;
+    out.push({ lab, weight: Math.max(Math.min(alike, 3) / 3, smooth ? 0.02 : 0.2) });
+  });
+  return out;
 }
 
 function smoothCells(cells: Int16Array, cols: number, rows: number): Int16Array {
@@ -187,21 +180,61 @@ function finalize(
   };
 }
 
-export function convert(src: Pixels, opts: ConvertOptions): Pattern {
+/** An image reduced to one color per stitch, ready to be matched to threads. */
+export interface Prepared {
+  cols: number;
+  rows: number;
+  labs: (Lab | null)[];
+  colors: Weighted[];
+}
+
+export function prepare(src: Pixels, opts: Pick<ConvertOptions, 'cols' | 'smooth'>): Prepared {
   const { cols, rows } = gridSize(src.width, src.height, opts.cols);
   const labs = downsample(src, cols, rows);
-  const points = labs.filter((p): p is Lab => p !== null);
-  if (points.length === 0) {
+  return { cols, rows, labs, colors: balanceFamilies(tally(weighPatches(labs, cols, rows, opts.smooth))) };
+}
+
+const DMC_LABS = DMC.map((c) => c.lab);
+const indexOfCode = new Map(DMC.map((c, i) => [c.code, i]));
+
+export function match(
+  { cols, rows, labs, colors }: Prepared, opts: Pick<ConvertOptions, 'maxColors' | 'smooth' | 'added'>,
+): Pattern {
+  if (colors.length === 0) {
     return { cols, rows, cells: new Int16Array(cols * rows).fill(BLANK), threads: [] };
   }
-  const centers = cluster(points, Math.min(opts.maxColors, MAX_COLORS));
-  const dmcLabs = DMC.map((c) => c.lab);
-  const chosen = [...new Set(centers.map((c) => nearest(c, dmcLabs)))].map((i) => DMC[i]);
+  const added = (opts.added ?? []).map((code) => indexOfCode.get(code)!);
+  const picked = choosePalette(colors, DMC_LABS, Math.min(opts.maxColors, MAX_COLORS - added.length));
+  const chosen = [...new Set([...picked, ...added])].map((i) => DMC[i]);
   const chosenLabs = chosen.map((c) => c.lab);
   let cells = Int16Array.from(labs, (p) => (p ? nearest(p, chosenLabs) : BLANK));
   if (opts.smooth) cells = smoothCells(cells, cols, rows) as typeof cells;
   return finalize(cols, rows, cells, chosen);
 }
+
+export const convert = (src: Pixels, opts: ConvertOptions) => match(prepare(src, opts), opts);
+
+export type DmcColor = Pick<Thread, 'code' | 'name' | 'hex'>;
+
+/** Threads that would bring the pattern closest to the image, leaving out any already listed. */
+export function suggestThreads({ colors }: Prepared, listed: string[], count: number): DmcColor[] {
+  if (colors.length === 0) return [];
+  return suggestColors(colors, DMC_LABS, listed.map((code) => indexOfCode.get(code)!), count).map((i) => DMC[i]);
+}
+
+/** Find threads by number or by words in the name. Exact and leading matches come first. */
+export function searchThreads(query: string, count: number): DmcColor[] {
+  const words = query.toLowerCase().replace(/^dmc\s*/, '').split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const rank = (c: DmcColor) => {
+    const code = c.code.toLowerCase();
+    return code === words[0] ? 0 : code.startsWith(words[0]) ? 1 : 2;
+  };
+  return DMC.filter((c) => words.every((w) => `${c.code} ${c.name}`.toLowerCase().includes(w)))
+    .sort((a, b) => rank(a) - rank(b)).slice(0, count);
+}
+
+export const threadByCode = (code: string): DmcColor => DMC[indexOfCode.get(code)!];
 
 /** Leave the given threads unstitched. Remaining threads keep their symbols. */
 export function withoutThreads(p: Pattern, skipped: Set<string>): Pattern {
@@ -225,5 +258,5 @@ export function skeins(stitches: number, fabricCount: number): number {
 
 /** Black or white, whichever reads better on the given color. */
 export function inkOn(hex: string): string {
-  return rgbToLab(...hexToRgb(hex))[0] > 0.62 ? '#000000' : '#FFFFFF';
+  return hexToLab(hex)[0] > 0.62 ? '#000000' : '#FFFFFF';
 }

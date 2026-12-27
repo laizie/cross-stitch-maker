@@ -43,6 +43,24 @@ h1 svg { display: block; height: 35px; fill: none; stroke: #fff; stroke-width: 0
 .facts { padding: 1rem 1.5rem 1.25rem; color: #fff; font-weight: 500; }
 .facts, .top h1 { text-shadow: 0 0 6px var(--mat), 0 0 6px var(--mat); }
 
+#cropper { position: relative; margin: auto; flex: none; touch-action: none; }
+.crop-clip { position: absolute; inset: 0; overflow: hidden; background: #fff; }
+.crop-clip canvas { display: block; width: 100%; height: 100%; }
+.crop-shade { position: absolute; box-shadow: 0 0 0 9999px rgb(8 32 28 / 0.65); }
+.crop-box { position: absolute; cursor: move; touch-action: none; box-shadow: 0 0 0 2px #fff, 0 0 0 3px var(--ink); }
+/* The touch target is larger than the visible square. */
+.crop-handle { position: absolute; width: 36px; height: 36px; margin: -18px; display: grid; place-items: center; touch-action: none; }
+.crop-handle::after { content: ''; width: 14px; height: 14px; background: #fff; border: 2px solid var(--ink); border-radius: 3px; }
+.crop-handle.n, .crop-handle.s { left: 50%; cursor: ns-resize; }
+.crop-handle.e, .crop-handle.w { top: 50%; cursor: ew-resize; }
+.crop-handle.nw, .crop-handle.n, .crop-handle.ne { top: 0; }
+.crop-handle.sw, .crop-handle.s, .crop-handle.se { top: 100%; }
+.crop-handle.nw, .crop-handle.w, .crop-handle.sw { left: 0; }
+.crop-handle.ne, .crop-handle.e, .crop-handle.se { left: 100%; }
+.crop-handle.nw, .crop-handle.se { cursor: nwse-resize; }
+.crop-handle.ne, .crop-handle.sw { cursor: nesw-resize; }
+.locked .n, .locked .e, .locked .s, .locked .w { display: none; }
+
 .panel { background: var(--panel); overflow-y: auto; padding: 1.5rem; display: grid; gap: 2rem; align-content: start; }
 .panel section { display: grid; gap: 0.75rem; }
 h2 { font-size: 1.25rem; font-weight: 650; line-height: 1.2; }
@@ -81,6 +99,16 @@ select { width: 100%; margin-top: 0.2rem; padding: 0.5rem; border: 1px solid var
 .threads .skipped .swatch, .threads .skipped .count { opacity: 0.35; }
 .threads .skipped .code, .threads .skipped .name { text-decoration: line-through; }
 
+.page { display: grid; gap: 2rem; }
+.start { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.start .button { padding-inline: 0.5rem; }
+.shape { font-size: 0.9rem; }
+#image-page h2:focus { outline: none; }
+#preview { justify-self: center; box-shadow: 0 0 0 1px var(--edge); }
+a.button { color: inherit; text-decoration: none; }
+a.button.primary { color: #fff; }
+.reset { justify-self: start; }
+.link:disabled { opacity: 0.5; cursor: default; }
 .search { font-size: 0.9rem; }
 .search input { width: 100%; margin-top: 0.2rem; padding: 0.5rem; border: 1px solid var(--edge); border-radius: 6px; font-size: 1rem; background: var(--panel); }
 .offers { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }

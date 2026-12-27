@@ -1,4 +1,6 @@
 import '@fontsource-variable/familjen-grotesk/wght.css';
+import { Cropper } from './cropper';
+import { applyEdits, shapeCrop, WHOLE, type Crop } from './edit';
 import {
   BORDER, buildCanvas, canvasSize, pitchOf, planFilaments, STEP, to3mf, toStl, type CanvasOptions, type CanvasStyle, type Filament,
 } from './export3d';
@@ -23,7 +25,10 @@ const paper = $<HTMLCanvasElement>('paper');
 const viewerHost = $('viewer');
 const selected = (id: string) => $<HTMLSelectElement>(id).value;
 
-let source: Pixels;
+let original: Pixels;   // the image as loaded
+let source: Pixels;     // after cropping and brightening
+let crop: Crop = WHOLE;
+let recrop = 0;
 let title = 'Toadstool';
 let full: Pattern;      // every thread found in the image
 let pattern: Pattern;   // without the threads the user skipped
@@ -32,6 +37,7 @@ let skipped = new Set<string>();
 let added: string[] = [];
 let highlight: string | null = null;
 let view: View = 'stitched';
+let page: 'image' | 'pattern' = 'pattern';
 let viewer: Viewer | null = null;
 let rebuild = 0;
 
@@ -63,14 +69,15 @@ async function load(file: File) {
     image.src = url;
     await image.decode();
     // An SVG without a size reports 0.
-    source = toPixels(image, image.naturalWidth || 800, image.naturalHeight || 800);
+    original = toPixels(image, image.naturalWidth || 800, image.naturalHeight || 800);
     title = file.name.replace(/\.[^.]+$/, '') || 'Pattern';
     skipped = new Set();
     added = [];
+    resetEdits();
     problem.hidden = true;
-    $('pick-label').textContent = 'Choose another image';
-    $('file-hint').textContent = file.name;
-    update();
+    $('file-name').textContent = file.name;
+    edit();
+    location.hash = 'image'; // offer cropping before anything else
   } catch {
     problem.textContent = `This browser can't open ${file.name}. Try a JPG or PNG.`;
     problem.hidden = false;
@@ -80,6 +87,29 @@ async function load(file: File) {
 }
 
 // ---- Drawing
+
+const tone = () => ({
+  brightness: Number($<HTMLInputElement>('brightness').value),
+  contrast: Number($<HTMLInputElement>('contrast').value),
+});
+
+/** Chosen shape as a ratio of image fractions, which is how crops are stored. */
+function cropRatio(): number | null {
+  const shape = Number(selected('shape'));
+  return shape ? (shape * original.height) / original.width : null;
+}
+
+function resetEdits() {
+  crop = WHOLE;
+  for (const id of ['brightness', 'contrast']) $<HTMLInputElement>(id).value = '0';
+  $<HTMLSelectElement>('shape').value = '';
+}
+
+/** Apply the crop and tone, then rebuild the pattern. */
+function edit() {
+  source = applyEdits(original, { crop, ...tone() });
+  update();
+}
 
 function update() {
   prepared = prepare(source, { cols: Number(cols.value), smooth: smooth.checked });
@@ -97,6 +127,12 @@ function refresh() {
   if (highlight && !pattern.threads.some((t) => t.code === highlight)) highlight = null;
   $('cols-out').textContent = cols.value;
   $('colors-out').textContent = colors.value;
+  const { brightness, contrast } = tone();
+  const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
+  $('brightness-out').textContent = signed(brightness);
+  $('contrast-out').textContent = signed(contrast);
+  $<HTMLButtonElement>('reset-edits').disabled =
+    !brightness && !contrast && !selected('shape') && crop.w === 1 && crop.h === 1;
   drawThreads();
   drawOffers();
   drawFacts();
@@ -109,8 +145,10 @@ function showCanvas() {
 }
 
 async function drawView() {
-  const is3d = view === 'canvas';
-  paper.hidden = is3d;
+  const isImage = page === 'image';
+  const is3d = !isImage && view === 'canvas';
+  paper.hidden = is3d || isImage;
+  $('cropper').hidden = !isImage;
   viewerHost.hidden = !is3d;
   if (is3d) {
     if (!viewer) {
@@ -124,6 +162,14 @@ async function drawView() {
   }
   const pad = parseFloat(getComputedStyle(stage).paddingLeft) * 2;
   const w = stage.clientWidth - pad, h = stage.clientHeight - 24;
+  if (isImage) {
+    cropper.show(applyEdits(original, { crop: WHOLE, ...tone() }), crop, cropRatio(), { w: w - 12, h: h - 16 }); // room for the handles
+    const preview = $<HTMLCanvasElement>('preview');
+    const width = preview.parentElement!.clientWidth;
+    const cell = Math.min(width / (pattern.cols + 4), 220 / (pattern.rows + 4));
+    drawStitched(preview, pattern, { cell, highlight: null });
+    return;
+  }
   if (view === 'stitched') {
     const cell = Math.max(2, Math.min(w / (pattern.cols + 4), h / (pattern.rows + 4), 24));
     drawStitched(paper, pattern, { cell, highlight });
@@ -295,12 +341,34 @@ function drawThreads() {
   if (focused?.key) list.querySelector<HTMLElement>(`[data-key="${CSS.escape(focused.key)}"]`)?.focus();
 }
 
+const cropper = new Cropper($('cropper'), (next) => {
+  crop = next;
+  // Rebuilding the pattern on every pointer move would make dragging stutter.
+  clearTimeout(recrop);
+  recrop = window.setTimeout(edit, 100);
+});
+
 function setView(next: View) {
   view = next;
   document.querySelectorAll<HTMLElement>('[data-view]').forEach((b) =>
     b.setAttribute('aria-pressed', String(b.dataset.view === next)));
   void drawView();
 }
+
+/** The address decides the page, so Back and Forward work. */
+function openPage(moveFocus: boolean) {
+  page = location.hash === '#image' ? 'image' : 'pattern';
+  $('image-page').hidden = page !== 'image';
+  $('pattern-page').hidden = page !== 'pattern';
+  $('views').hidden = page !== 'pattern';
+  if (moveFocus) {
+    window.scrollTo(0, 0);
+    document.querySelector('.panel')!.scrollTop = 0;
+    if (page === 'image') $('image-page').querySelector('h2')!.focus({ preventScroll: true });
+  }
+  void drawView();
+}
+window.addEventListener('hashchange', () => openPage(true));
 
 // ---- Saving
 
@@ -353,6 +421,13 @@ $('save-overlay').onclick = (e) => busy(e.currentTarget as HTMLButtonElement, as
 
 // ---- Controls
 
+for (const id of ['brightness', 'contrast']) $(id).oninput = edit;
+$('shape').onchange = () => {
+  const ratio = cropRatio();
+  if (ratio) crop = shapeCrop(crop, ratio);
+  edit();
+};
+$('reset-edits').onclick = () => { resetEdits(); edit(); };
 for (const input of [cols, smooth]) input.oninput = update;
 colors.oninput = rematch;
 $('search').oninput = drawResults;
@@ -369,11 +444,12 @@ document.querySelectorAll<HTMLElement>('[data-view]').forEach((b) => {
   b.onclick = () => setView(b.dataset.view as View);
 });
 
-const picker = $<HTMLInputElement>('file');
-picker.onchange = () => {
-  if (picker.files?.[0]) void load(picker.files[0]);
-  picker.value = ''; // so choosing the same file again still counts as a change
-};
+document.querySelectorAll<HTMLInputElement>('.file').forEach((picker) => {
+  picker.onchange = () => {
+    if (picker.files?.[0]) void load(picker.files[0]);
+    picker.value = ''; // so choosing the same file again still counts as a change
+  };
+});
 const mat = $('mat');
 window.addEventListener('dragover', (e) => { e.preventDefault(); mat.classList.add('dropping'); });
 window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) mat.classList.remove('dropping'); });
@@ -390,7 +466,9 @@ window.addEventListener('paste', (e) => {
 $('brand').append(wordmark('Cross Stitch Maker'));
 if (!/^en-(US|CA)$/.test(navigator.language)) $<HTMLSelectElement>('paper-size').value = 'a4';
 const sample = sampleImage();
-source = toPixels(sample, sample.width, sample.height);
-update();
+original = toPixels(sample, sample.width, sample.height);
+$('file-name').textContent = 'Sample picture';
+edit();
+openPage(false);
 new ResizeObserver(() => { if (view !== 'canvas') void drawView(); }).observe(stage);
 void document.fonts.load('600 12px "Familjen Grotesk Variable"').then(() => drawView());

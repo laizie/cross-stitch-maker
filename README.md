@@ -6,7 +6,7 @@ Turn a picture into a cross stitch pattern, then print the chart or 3D print a c
 
 ## Use it
 
-1. Choose, drop or paste an image.
+1. Choose, drop or paste an image. Crop it and adjust brightness or contrast on the image page, then continue to the pattern.
 2. Set how many stitches across and how many colors. Colors are matched to DMC thread.
 3. Skip any thread you want left unstitched, such as a background, or add colors from the suggestions or by DMC number.
 4. Download a file:
@@ -32,6 +32,7 @@ Pushing to `main` runs the tests and deploys to GitHub Pages.
 | `src/palette.ts` | Color distance and choosing the best few colors |
 | `src/mesh.ts` | Watertight mesh for a plate with square holes |
 | `src/export3d.ts` | Canvas parts, STL and 3MF files |
+| `src/edit.ts`, `src/cropper.ts` | Crop, brightness and contrast |
 | `src/pdf.ts` | Printable chart |
 | `src/overlay.ts`, `src/sheets.ts` | Full-size overlay and how it splits across sheets |
 | `src/render.ts`, `src/viewer3d.ts` | On-screen previews |

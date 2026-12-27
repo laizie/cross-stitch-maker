@@ -2,6 +2,7 @@ import { strFromU8, unzipSync, unzlibSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { buildCanvas, canvasSize, INLAY, planFilaments, to3mf, toStl, type CanvasStyle } from '../src/export3d';
 import type { Mesh } from '../src/mesh';
+import { applyEdits, MIN_CROP, moveCrop, resizeCrop, shapeCrop, toneCurve, WHOLE, type Crop } from '../src/edit';
 import { makeOverlay } from '../src/overlay';
 import { layoutOverlay } from '../src/sheets';
 import { makePdf } from '../src/pdf';
@@ -264,5 +265,56 @@ describe('paper overlay', () => {
     expect(seen.size).toBe(122 * 92);
     const row = sheets.filter((s) => s.y0 === 0);
     expect(row[1].x0).toBe(row[0].x0 + row[0].nx - 1);
+  });
+});
+
+describe('image edits', () => {
+  const src = image(100, 50, (x, y) => [x, y, 128, x < 10 ? 0 : 255]);
+  const none = { crop: WHOLE, brightness: 0, contrast: 0 };
+  const inside = (c: Crop) => {
+    expect(Math.min(c.x, c.y)).toBeGreaterThanOrEqual(-1e-9);
+    expect(Math.max(c.x + c.w, c.y + c.h)).toBeLessThanOrEqual(1 + 1e-9);
+  };
+
+  it('returns the same image when nothing changed', () => {
+    expect(applyEdits(src, none)).toBe(src);
+  });
+  it('keeps exactly the cropped pixels', () => {
+    const out = applyEdits(src, { ...none, crop: { x: 0.2, y: 0.4, w: 0.5, h: 0.2 } });
+    expect([out.width, out.height]).toEqual([50, 10]);
+    expect([...out.data.slice(0, 4)]).toEqual([20, 20, 128, 255]);
+    expect([...out.data.slice(-4)]).toEqual([69, 29, 128, 255]);
+  });
+  it('brightens midtones without moving black, white or transparency', () => {
+    const lighter = toneCurve(60, 0), darker = toneCurve(-60, 0), punchier = toneCurve(0, 60);
+    expect([lighter[0], lighter[255], darker[0], darker[255]]).toEqual([0, 255, 0, 255]);
+    expect(lighter[100]).toBeGreaterThan(130);
+    expect(darker[100]).toBeLessThan(70);
+    expect(punchier[60]).toBeLessThan(60);
+    expect(punchier[200]).toBeGreaterThan(200);
+    expect(applyEdits(src, { ...none, brightness: 60 }).data[3]).toBe(0);
+    expect(src.data[2]).toBe(128); // the original is untouched
+  });
+  it('keeps the crop box inside the image however it is dragged', () => {
+    const start = { x: 0.3, y: 0.3, w: 0.4, h: 0.4 };
+    for (const ratio of [null, 1, 2.5, 0.3]) {
+      const from = ratio ? shapeCrop(start, ratio) : start;
+      for (const h of [-1, 0, 1] as const) for (const v of [-1, 0, 1] as const) {
+        if (ratio && (!h || !v)) continue; // side handles are hidden for fixed shapes
+        for (const dx of [-2, -0.35, 0.1, 2]) for (const dy of [-2, -0.35, 0.1, 2]) {
+          const c = resizeCrop(from, { h, v }, dx, dy, ratio);
+          inside(c);
+          expect(Math.min(c.w, c.h)).toBeGreaterThan(MIN_CROP - 1e-9);
+          if (ratio) expect(c.w / c.h).toBeCloseTo(ratio, 6);
+          if (h > 0) expect(c.x).toBeCloseTo(from.x, 9);
+          if (h < 0) expect(c.x + c.w).toBeCloseTo(from.x + from.w, 9);
+        }
+      }
+    }
+    for (const d of [-2, 0.1, 2]) {
+      const c = moveCrop(start, d, -d);
+      inside(c);
+      expect([c.w, c.h]).toEqual([0.4, 0.4]);
+    }
   });
 });
